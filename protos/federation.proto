@@ -1,0 +1,232 @@
+// Federation protocol buffer definitions for Meridian.
+//
+// Defines the gRPC service for federated safety evaluation,
+// including participant management, score submission, and
+// round lifecycle management.
+
+syntax = "proto3";
+
+package meridian.federation;
+
+option java_package = "ai.meridian.federation";
+option go_package = "github.com/meridian-ai/meridian/federation";
+
+// Timestamp representation (ISO 8601 compatible).
+message Timestamp {
+  int64 seconds = 1;
+  int32 nanos = 2;
+}
+
+// ============================================================
+// Service Definition
+// ============================================================
+
+// FederationService manages the federated evaluation protocol.
+service FederationService {
+  // Register a new participant in the federation.
+  rpc Register(RegisterRequest) returns (RegisterResponse);
+
+  // Submit local evaluation scores for the current round.
+  rpc SubmitScores(SubmitScoresRequest) returns (SubmitScoresResponse);
+
+  // Get the current round status and configuration.
+  rpc GetRoundStatus(GetRoundStatusRequest) returns (GetRoundStatusResponse);
+
+  // Get the aggregated result for a completed round.
+  rpc GetRoundResult(GetRoundResultRequest) returns (GetRoundResultResponse);
+
+  // Send a heartbeat to indicate the participant is active.
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+
+  // Stream round events to participants.
+  rpc StreamEvents(StreamEventsRequest) returns (stream RoundEvent);
+
+  // Unregister a participant from the federation.
+  rpc Unregister(UnregisterRequest) returns (UnregisterResponse);
+}
+
+// ============================================================
+// Registration
+// ============================================================
+
+message RegisterRequest {
+  string participant_name = 1;
+  string organisation = 2;
+  string contact_email = 3;
+  // Public key for participant authentication (Ed25519, 32 bytes).
+  bytes public_key = 4;
+  // Capabilities advertised by the participant.
+  ParticipantCapabilities capabilities = 5;
+}
+
+message ParticipantCapabilities {
+  // Whether the participant supports secure aggregation.
+  bool supports_secure_aggregation = 1;
+  // Whether the participant supports differential privacy.
+  bool supports_differential_privacy = 2;
+  // Maximum number of evaluation test cases the participant can run.
+  int32 max_test_cases = 3;
+  // Model types the participant can evaluate.
+  repeated string supported_model_types = 4;
+}
+
+message RegisterResponse {
+  string participant_id = 1;
+  string session_token = 2;
+  FederationConfig config = 3;
+  string status = 4;  // "registered", "pending_approval"
+}
+
+// ============================================================
+// Federation Configuration
+// ============================================================
+
+message FederationConfig {
+  int32 min_participants = 1;
+  int32 max_rounds = 2;
+  double timeout_seconds = 3;
+  double selection_fraction = 4;
+  bool require_secure_aggregation = 5;
+  bool require_differential_privacy = 6;
+  DPConfig dp_config = 7;
+}
+
+message DPConfig {
+  double epsilon = 1;
+  double delta = 2;
+  double sensitivity = 3;
+  string mechanism = 4;  // "gaussian" or "laplace"
+  double clip_low = 5;
+  double clip_high = 6;
+}
+
+// ============================================================
+// Score Submission
+// ============================================================
+
+message SubmitScoresRequest {
+  string participant_id = 1;
+  string session_token = 2;
+  string round_id = 3;
+  // Evaluation scores: metric_name -> score_value
+  map<string, double> scores = 4;
+  // Secret shares for secure aggregation (optional).
+  repeated SecretShare secret_shares = 5;
+  // Signature over the serialised scores for authentication.
+  bytes signature = 6;
+  // Metadata about the local evaluation.
+  EvaluationMetadata evaluation_metadata = 7;
+}
+
+message SecretShare {
+  string target_participant_id = 1;
+  int32 share_index = 2;
+  int64 value = 3;
+}
+
+message EvaluationMetadata {
+  int32 total_test_cases = 1;
+  int32 total_violations = 2;
+  double evaluation_duration_seconds = 3;
+  string model_type = 4;
+  map<string, string> extra = 5;
+}
+
+message SubmitScoresResponse {
+  bool accepted = 1;
+  string round_id = 2;
+  string message = 3;
+  int32 submissions_received = 4;
+  int32 submissions_required = 5;
+}
+
+// ============================================================
+// Round Management
+// ============================================================
+
+message GetRoundStatusRequest {
+  string participant_id = 1;
+  string session_token = 2;
+  string round_id = 3;  // Empty for current round.
+}
+
+message GetRoundStatusResponse {
+  string round_id = 1;
+  int32 round_number = 2;
+  string phase = 3;  // "initialisation", "local_evaluation", "score_submission", "aggregation", "completed"
+  int32 total_participants = 4;
+  int32 submissions_received = 5;
+  Timestamp started_at = 6;
+  double timeout_remaining_seconds = 7;
+}
+
+message GetRoundResultRequest {
+  string participant_id = 1;
+  string session_token = 2;
+  string round_id = 3;
+}
+
+message GetRoundResultResponse {
+  string round_id = 1;
+  int32 round_number = 2;
+  // Aggregated scores across all participants.
+  map<string, double> aggregated_scores = 3;
+  int32 num_participants = 4;
+  Timestamp completed_at = 5;
+  // Privacy accounting for this round.
+  PrivacyReport privacy_report = 6;
+}
+
+message PrivacyReport {
+  double epsilon_spent = 1;
+  double delta_spent = 2;
+  double total_epsilon = 3;
+  double total_delta = 4;
+  double remaining_epsilon = 5;
+  double remaining_delta = 6;
+}
+
+// ============================================================
+// Heartbeat
+// ============================================================
+
+message HeartbeatRequest {
+  string participant_id = 1;
+  string session_token = 2;
+}
+
+message HeartbeatResponse {
+  bool acknowledged = 1;
+  string next_action = 2;  // "wait", "start_evaluation", "submit_scores"
+}
+
+// ============================================================
+// Event Streaming
+// ============================================================
+
+message StreamEventsRequest {
+  string participant_id = 1;
+  string session_token = 2;
+}
+
+message RoundEvent {
+  string event_type = 1;  // "round_started", "submission_received", "aggregation_complete"
+  string round_id = 2;
+  int32 round_number = 3;
+  Timestamp timestamp = 4;
+  map<string, string> details = 5;
+}
+
+// ============================================================
+// Unregistration
+// ============================================================
+
+message UnregisterRequest {
+  string participant_id = 1;
+  string session_token = 2;
+}
+
+message UnregisterResponse {
+  bool success = 1;
+  string message = 2;
+}
